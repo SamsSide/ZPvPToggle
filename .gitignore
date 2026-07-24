@@ -124,3 +124,6 @@ runs/
 # Specifically my stuff
 kls_database.db
 deploy.sh
+
+# Claude Code prompt scratch files
+prompts/

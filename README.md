@@ -3,8 +3,12 @@
 A lightweight Minecraft plugin that allows players to toggle their PvP status on and off. Players can only engage in PvP when both parties have PvP enabled.
 
 ![ZPvPToggle](https://img.shields.io/badge/Minecraft-PvP%20Toggle-red)
-![API Version](https://img.shields.io/badge/API-1.21-blue)
+![API Version](https://img.shields.io/badge/API-26.2-blue)
 ![Folia Support](https://img.shields.io/badge/Folia-Supported-green)
+
+> **This build:** `1.9.1-crafted` — a patched fork targeting **Minecraft 26.2 / Java 25**. The
+> Kotlin runtime is now bundled into the jar, so **MCKotlin is no longer required**. See
+> [Pet protection behaviour](#pet-protection-behaviour) for an important behaviour change.
 
 ## Features
 
@@ -66,7 +70,7 @@ particle-indicator:
   indicators:
     # Default ring - red circle around feet
     default: 
-      type: REDSTONE
+      type: DUST
       points: 32
       random-particle-positions: false
       radius: 0.8
@@ -79,21 +83,35 @@ particle-indicator:
       dust-size: 1.0
 ```
 
+## Pet protection behaviour
+
+When `protect-pets` is enabled, a tamed pet inherits its owner's PvP flag:
+
+- Pets are protected (or not) **based purely on their owner's PvP setting**, regardless of how far
+  away the owner is or whether the owner is online. The previous 32-block "owner must be nearby"
+  rule has been **removed**.
+- A pet whose owner has PvP **off** cannot be harmed by other players, but **can still be damaged by
+  mobs and the environment** (e.g. a zombie can still hurt your wolf).
+- **Tamed-but-ownerless mobs** — camels (which vanilla always spawns tamed with no owner),
+  skeleton-trap horses, and similar — are treated as **ordinary mobs**: fully damageable, with the
+  plugin never interfering.
+
+Only genuinely player-sourced damage is ever gated by PvP status.
+
 ## Compatibility
 
-- Paper 1.21+
+- Paper 26.2
 - Folia-compatible
-- Java 21+
+- Java 25 (server runtime)
 
 ## Dependencies
 
-- [MCKotlin](https://modrinth.com/plugin/mckotlin)
+- None. The Kotlin runtime is bundled into the plugin jar (MCKotlin is no longer required).
 
 ## Installation
 
 1. Download the latest version of ZPvPToggle from [Modrinth](https://modrinth.com/plugin/zpvptoggle/versions).
-2. Download MCKotlin from [Modrinth](https://modrinth.com/plugin/mckotlin)
-3. Place the downloaded `.jar` files into your server's `plugins/` folder.
-4. Restart your server.
-5. Configure the plugin to your liking by editing the `.yml` files in the `plugins/ZPvPtoggle/` folder.
+2. Place the downloaded `.jar` file into your server's `plugins/` folder.
+3. Restart your server.
+4. Configure the plugin to your liking by editing the `.yml` files in the `plugins/ZPvPtoggle/` folder.
 
