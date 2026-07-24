@@ -89,8 +89,14 @@ object ParticleIndicatorTask {
     private fun showParticleRing(player: Player, observer: Player, ring: ParticleRingSettings, plugin: ZPvPToggle) {
         var curr = 0
         val end = Math.round(indicatorCheckIntervalTicks.toDouble() / ring.interval.toInt()).toInt()
-        observer.scheduler.runAtFixedRate(plugin, Consumer { _: ScheduledTask ->
-            if (curr >= end) return@Consumer // Stop if count exceeds 20
+        observer.scheduler.runAtFixedRate(plugin, Consumer { task: ScheduledTask ->
+            // Cancel the repeating task once all rings for this cycle have been emitted.
+            // Merely returning left the fixed-rate task scheduled forever, leaking one task per
+            // (pvp-player x observer) every indicator cycle and progressively destroying TPS.
+            if (curr >= end) {
+                task.cancel()
+                return@Consumer
+            }
             curr++
             val location = player.location
 
