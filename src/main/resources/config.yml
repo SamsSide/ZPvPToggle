@@ -38,8 +38,8 @@ particle-indicator:
   # Define multiple particle ring indicators
   indicators:
     # Default ring - red circle around feet
-    default: 
-      type: REDSTONE
+    default:
+      type: DUST
       points: 32
       random-particle-positions: false
       radius: 0.8
@@ -52,7 +52,7 @@ particle-indicator:
       dust-size: 1.0
 
     blue:
-      type: REDSTONE
+      type: DUST
       points: 32
       random-particle-positions: false
       radius: 0.8

@@ -19,7 +19,18 @@ import kotlin.Double
  * Manages the collection of particle ring settings
  */
 class ParticleRingManager(private val plugin: ZPvPToggle) {
-    
+
+    companion object {
+        /**
+         * Maps legacy (renamed) particle enum names to their modern equivalents. Keys are
+         * upper-cased so lookups happen after case normalisation. `Particle.REDSTONE` was renamed
+         * to `Particle.DUST` in MC 1.20.5.
+         */
+        private val LEGACY_PARTICLE_ALIASES: Map<String, String> = mapOf(
+            "REDSTONE" to "DUST"
+        )
+    }
+
     // Map of ring ID to ring settings
     private val rings = ConcurrentHashMap<String, ParticleRingSettings>()
     
@@ -66,14 +77,18 @@ class ParticleRingManager(private val plugin: ZPvPToggle) {
      * Load a single ring from a configuration section
      */
     private fun loadRingFromConfig(id: String, section: ConfigurationSection): ParticleRingSettings {
-        // Get particle type
-        val typeName = section.getString("type") ?: ParticleRingSettings.DEFAULT_TYPE_NAME
-        
-        // Parse particle type, fallback to REDSTONE if invalid
+        // Get particle type. Match case-insensitively (config mixes cases, e.g. `enchant`,
+        // `current_down`) and apply legacy-name aliases before resolving the enum, so configs
+        // written against older Minecraft versions keep working after upstream renames.
+        val rawTypeName = section.getString("type") ?: ParticleRingSettings.DEFAULT_TYPE_NAME
+        val normalizedName = rawTypeName.uppercase()
+        val typeName = LEGACY_PARTICLE_ALIASES[normalizedName] ?: normalizedName
+
+        // Parse particle type, fallback to DUST if genuinely unknown.
         val particleType = try {
             Particle.valueOf(typeName)
         } catch (_: IllegalArgumentException) {
-            plugin.logger.warning("Invalid particle type: $typeName, using REDSTONE instead")
+            plugin.logger.warning("Invalid particle type: $rawTypeName, using DUST instead")
             Particle.DUST
         }
 
