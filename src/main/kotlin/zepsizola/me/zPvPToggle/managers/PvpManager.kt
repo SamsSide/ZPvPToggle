@@ -28,6 +28,11 @@ class PvpManager(private val plugin: ZPvPToggle) {
     lateinit var databaseManager: DatabaseManagerImpl
 
     init {
+        // Assign the database manager BEFORE registering the join listener, otherwise a player
+        // joining in the window between registration and assignment would call loadPlayerData on
+        // an uninitialised lateinit and throw UninitializedPropertyAccessException.
+        databaseManager = DatabaseManagerImpl(plugin)
+
         // Register event listeners for player join/quit to manage the cache
         plugin.server.pluginManager.registerEvents(object : org.bukkit.event.Listener {
             @org.bukkit.event.EventHandler
@@ -42,15 +47,13 @@ class PvpManager(private val plugin: ZPvPToggle) {
                     pvpEnabledPlayers[player.uniqueId] = player
                 }
             }
-            
+
             @org.bukkit.event.EventHandler
             fun onPlayerQuit(event: org.bukkit.event.player.PlayerQuitEvent) {
                 pvpEnabledPlayers.remove(event.player.uniqueId)
                 removePlayerData(event.player.uniqueId)
             }
         }, plugin)
-
-        databaseManager = DatabaseManagerImpl(plugin)
     }
 
     fun getState(player: Player): PlayerState {
