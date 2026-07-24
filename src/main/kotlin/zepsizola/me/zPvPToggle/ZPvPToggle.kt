@@ -17,6 +17,7 @@ class ZPvPToggle : JavaPlugin() {
 
     lateinit var pvpManager: PvpManager
     lateinit var messageManager: MessageManager
+    private lateinit var pvpListener: PvpListener
     // lateinit var databaseManager: DatabaseManagerImpl
     var disablePvpOnDeath = true
     var warningMessageEnabled = true
@@ -50,7 +51,8 @@ class ZPvPToggle : JavaPlugin() {
         getCommand("pvp")?.tabCompleter = pvpCommand
 
         // Register event listeners
-        server.pluginManager.registerEvents(PvpListener(this), this)
+        pvpListener = PvpListener(this)
+        server.pluginManager.registerEvents(pvpListener, this)
         
         // // Register database-related listeners
         // server.pluginManager.registerEvents(object : Listener {
@@ -72,6 +74,11 @@ class ZPvPToggle : JavaPlugin() {
         // Stop the particle indicator task
         ParticleIndicatorTask.stop()
         pvpManager.stop()
+
+        // Clear interaction caches so nothing survives a reload/disable.
+        if (::pvpListener.isInitialized) {
+            pvpListener.clearCaches()
+        }
 
         // Unregister event listeners
         // server.pluginManager.unregisterEvents(PvpListener(this), this)

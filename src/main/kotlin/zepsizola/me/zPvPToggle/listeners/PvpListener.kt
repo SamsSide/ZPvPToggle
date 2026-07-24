@@ -33,7 +33,6 @@ import org.bukkit.potion.PotionEffectType.Category
 import org.bukkit.event.player.PlayerInteractEvent
 import org.bukkit.Material
 import org.bukkit.Server
-import org.bukkit.Bukkit
 import org.bukkit.event.block.Action
 import org.bukkit.block.data.BlockData
 import java.util.function.Consumer
@@ -49,9 +48,22 @@ import org.bukkit.entity.Entity
 class PvpListener(private val plugin: ZPvPToggle) : Listener {
 
     private val attackerKey: NamespacedKey = NamespacedKey(plugin, "attacker")
-    private val lastRespawnAnchorInteraction = java.util.concurrent.ConcurrentHashMap<Player, Collection<LivingEntity>>()
-    private val lastBedInteraction = java.util.concurrent.ConcurrentHashMap<Player, Collection<LivingEntity>>()
-    private val tntOwners = java.util.concurrent.ConcurrentHashMap<Entity, Player>()
+    // Keyed by UUID (not live Player/Entity) so these caches never pin players, entities or their worlds in memory.
+    // Values are sets of affected-entity UUIDs, resolved back to live objects only when needed.
+    private val lastRespawnAnchorInteraction = java.util.concurrent.ConcurrentHashMap<java.util.UUID, Set<java.util.UUID>>()
+    private val lastBedInteraction = java.util.concurrent.ConcurrentHashMap<java.util.UUID, Set<java.util.UUID>>()
+    // Maps a primed-TNT entity UUID to the UUID of the player responsible for it.
+    private val tntOwners = java.util.concurrent.ConcurrentHashMap<java.util.UUID, java.util.UUID>()
+
+    /**
+     * Clears all in-memory interaction caches. Called on plugin disable so that
+     * a missed scheduled cleanup cannot leak entries across a reload.
+     */
+    fun clearCaches() {
+        lastRespawnAnchorInteraction.clear()
+        lastBedInteraction.clear()
+        tntOwners.clear()
+    }
 
     /**
      * Checks if PvP is valid for the given attacker and victim.
@@ -60,21 +72,25 @@ class PvpListener(private val plugin: ZPvPToggle) : Listener {
      * @return true if PvP is valid, false otherwise.
      */
     fun isPvpValid(attacker: Entity?, victim: Entity?): Boolean {
-        // plugin.logger.info("Checking PvP validity for attacker: ${attacker.name}, victim: ${victim.name}")
-        if (attacker == null || victim == null) {
-            return true
-        }
-        if (attacker is Player && plugin.pvpManager.isPvpBypass(attacker)) return true
-        if (victim is Tameable && !victim.ownerNearby()) return false
-        if (attacker is Tameable && !attacker.ownerNearby()) return false
+        if (attacker == null || victim == null) return true
+
+        // Resolve each side to the real player responsible for it. A side that does not resolve
+        // to a player (a mob, or a tamed-but-ownerless entity such as a camel) means the plugin
+        // must not interfere: return true and let vanilla handle the damage.
         val attackerPlayer = attacker.getPlayerOrPet() ?: return true
         val victimPlayer = victim.getPlayerOrPet() ?: return true
-        val valid = ((plugin.pvpManager.isPvpEnabled(attackerPlayer) && plugin.pvpManager.isPvpEnabled(victimPlayer)) || (victimPlayer == attackerPlayer))
+
+        // A bypassing attacker may damage anything.
+        if (attacker is Player && plugin.pvpManager.isPvpBypass(attacker)) return true
+
+        // Self-damage (or damage to one's own pet) is always allowed.
+        if (attackerPlayer == victimPlayer) return true
+
+        val valid = plugin.pvpManager.isPvpEnabled(attackerPlayer) && plugin.pvpManager.isPvpEnabled(victimPlayer)
         if (valid) {
             plugin.pvpManager.setCooldown(attackerPlayer)
             plugin.pvpManager.setCooldown(victimPlayer)
         }
-        // plugin.logger.debug("PvP validity: $valid")
         return valid
     }
 
@@ -96,15 +112,6 @@ class PvpListener(private val plugin: ZPvPToggle) : Listener {
     }
 
     /**
-     * Checks if a pet's owner is nearby
-     * @return true if the owner is nearby (of if pet has no owner), false otherwise.
-     */
-    private fun Tameable.ownerNearby(): Boolean {
-        if (!this.isTamed) return true
-        if (!plugin.protectPets) return true
-        return this.location.getNearbyPlayers(32.0).contains(this.owner)
-    }
-    /**
      * Checks if a potion meta has negative effects
      * @param potionMeta The potion meta to check.
      */
@@ -114,19 +121,41 @@ class PvpListener(private val plugin: ZPvPToggle) : Listener {
         return false
     }
 
-    private fun makeAndSendMessage(attacker: Entity, victim: Entity, yamlMessage: String) {
-        val message = when (victim) {
-            is Tameable -> plugin.messageManager.getMessage(
-                "$yamlMessage.pet", 
-                mapOf("%player%" to (Bukkit.getOfflinePlayer(victim.ownerUniqueId!!).name ?: "unknown"))
-            )
-            is Player -> plugin.messageManager.getMessage(
-                "$yamlMessage.player", 
-                mapOf("%player%" to victim.name)
-            )
-            else -> null
+    /**
+     * Resolves a display name for a pet's owner without ever blocking. Uses the already-loaded
+     * owner reference or an online lookup, and falls back to "unknown" rather than performing a
+     * blocking Mojang name lookup on the main thread inside a damage event.
+     */
+    private fun Tameable.ownerDisplayName(): String {
+        (this.owner as? Player)?.name?.let { return it }
+        this.ownerUniqueId?.let { uuid ->
+            plugin.server.getPlayer(uuid)?.name?.let { return it }
         }
-        if (message != null) attacker.sendMessage(message)
+        return "unknown"
+    }
+
+    /**
+     * Builds and sends the appropriate "PvP disabled" message. This function must never throw:
+     * it is called from event handlers that cancel the event, and a message failure must not
+     * propagate out of a handler.
+     */
+    private fun makeAndSendMessage(attacker: Entity, victim: Entity, yamlMessage: String) {
+        try {
+            val message = when (victim) {
+                is Tameable -> plugin.messageManager.getMessage(
+                    "$yamlMessage.pet",
+                    mapOf("%player%" to victim.ownerDisplayName())
+                )
+                is Player -> plugin.messageManager.getMessage(
+                    "$yamlMessage.player",
+                    mapOf("%player%" to victim.name)
+                )
+                else -> null
+            }
+            if (message != null) attacker.sendMessage(message)
+        } catch (e: Exception) {
+            plugin.logger.warning("Failed to send PvP-disabled message: ${e.message}")
+        }
     }
 
     @EventHandler(priority = EventPriority.LOW, ignoreCancelled = true)
@@ -134,8 +163,9 @@ class PvpListener(private val plugin: ZPvPToggle) : Listener {
         val victim = event.entity
         val attacker = event.damageSource.causingEntity ?: return
         if (isPvpValid(attacker, victim)) return
-        event.isCancelled = true
+        // Do all fallible work before cancelling so the cancel and the message can never disagree.
         makeAndSendMessage(attacker, victim, "attack_pvp_disabled")
+        event.isCancelled = true
     }
 
     @EventHandler(priority = EventPriority.LOW, ignoreCancelled = true)
@@ -153,8 +183,8 @@ class PvpListener(private val plugin: ZPvPToggle) : Listener {
         val victim = event.caught ?: return
         val attacker = event.player
         if (isPvpValid(attacker, victim)) return
-        event.isCancelled = true
         makeAndSendMessage(attacker, victim, "attack_pvp_disabled")
+        event.isCancelled = true
     }
 
     /*
@@ -168,10 +198,11 @@ class PvpListener(private val plugin: ZPvPToggle) : Listener {
         val attacker = event.player
         val affectedPlayers = event.bed.location.getNearbyLivingEntities(9.5, Predicate<LivingEntity> { entity ->
             entity is Player || entity is Tameable
-        })
-        lastBedInteraction[attacker] = affectedPlayers
+        }).mapTo(HashSet()) { it.uniqueId }
+        val attackerId = attacker.uniqueId
+        lastBedInteraction[attackerId] = affectedPlayers
         plugin.server.regionScheduler.runDelayed(plugin, attacker.location, Consumer {_: ScheduledTask ->
-            lastBedInteraction.remove(attacker)
+            lastBedInteraction.remove(attackerId)
         }, 1L)
     }
 
@@ -191,10 +222,11 @@ class PvpListener(private val plugin: ZPvPToggle) : Listener {
             // val affectedPlayers = block.location.getNearbyEntities(9.5)
             val affectedPlayers = block.location.getNearbyLivingEntities(9.5, Predicate<LivingEntity> { entity ->
                 entity is Player || entity is Tameable
-            })
-            lastRespawnAnchorInteraction[player] = affectedPlayers
+            }).mapTo(HashSet()) { it.uniqueId }
+            val playerId = player.uniqueId
+            lastRespawnAnchorInteraction[playerId] = affectedPlayers
             plugin.server.regionScheduler.runDelayed(plugin, player.location, Consumer {_: ScheduledTask ->
-                lastRespawnAnchorInteraction.remove(player)
+                lastRespawnAnchorInteraction.remove(playerId)
             }, 1L)
         }
     }
@@ -205,13 +237,14 @@ class PvpListener(private val plugin: ZPvPToggle) : Listener {
         if (event.damagerBlockState?.blockData !is org.bukkit.block.data.type.Bed) return
         val victim = event.entity
         var attacker: Player? = null
-        for ((player, affectedEntities) in lastBedInteraction) {
-            if (!affectedEntities.contains(victim)) continue
-            attacker = player
+        for ((playerId, affectedEntities) in lastBedInteraction) {
+            if (!affectedEntities.contains(victim.uniqueId)) continue
+            attacker = plugin.server.getPlayer(playerId)
         }
         if (isPvpValid(attacker, victim)) return
+        val culprit = attacker ?: return
+        makeAndSendMessage(culprit, victim, "explosion_pvp_disabled")
         event.isCancelled = true
-        makeAndSendMessage((attacker as Entity), victim, "explosion_pvp_disabled")
     }
 
     @EventHandler(priority = EventPriority.LOW, ignoreCancelled = true)
@@ -220,13 +253,14 @@ class PvpListener(private val plugin: ZPvPToggle) : Listener {
         if (event.damagerBlockState?.blockData !is org.bukkit.block.data.type.RespawnAnchor) return
         val victim = event.entity
         var attacker: Player? = null
-        for ((player, affectedEntities) in lastRespawnAnchorInteraction) {
-            if (!affectedEntities.contains(victim)) continue
-            attacker = player
+        for ((playerId, affectedEntities) in lastRespawnAnchorInteraction) {
+            if (!affectedEntities.contains(victim.uniqueId)) continue
+            attacker = plugin.server.getPlayer(playerId)
         }
         if (isPvpValid(attacker, victim)) return
+        val culprit = attacker ?: return
+        makeAndSendMessage(culprit, victim, "explosion_pvp_disabled")
         event.isCancelled = true
-        makeAndSendMessage((attacker as Entity), victim, "explosion_pvp_disabled")
     }
 
     @EventHandler(priority = EventPriority.LOW, ignoreCancelled = true)
@@ -320,11 +354,12 @@ class PvpListener(private val plugin: ZPvPToggle) : Listener {
         }
         
         if (source != null) {
-            tntOwners[entity] = source
-            
+            val entityId = entity.uniqueId
+            tntOwners[entityId] = source.uniqueId
+
             // Remove the entity from the map after a delay (in case the explosion doesn't happen)
             plugin.server.regionScheduler.runDelayed(plugin, entity.location, Consumer {_: ScheduledTask ->
-                tntOwners.remove(entity)
+                tntOwners.remove(entityId)
             }, 100L) // 5 seconds (100 ticks)
         }
     }
@@ -352,13 +387,12 @@ class PvpListener(private val plugin: ZPvPToggle) : Listener {
         val damageSource = event.damageSource.directEntity
         if (damageSource !is TNTPrimed && damageSource !is ExplosiveMinecart) return
         // Get the player who placed/ignited the TNT
-        val attacker = tntOwners[damageSource]
-        // If we couldn't determine who placed the TNT, allow the damage
-        if (attacker == null) return
+        val attackerId = tntOwners[damageSource.uniqueId] ?: return
+        val attacker = plugin.server.getPlayer(attackerId) ?: return
         // Check if PvP is valid between these players
         if (isPvpValid(attacker, victim)) return
-        // Cancel the damage and send a message
-        event.isCancelled = true
+        // Do all fallible work before cancelling so the cancel and the message can never disagree.
         makeAndSendMessage(attacker, victim, "potion_pvp_disabled")
+        event.isCancelled = true
     }
 }
